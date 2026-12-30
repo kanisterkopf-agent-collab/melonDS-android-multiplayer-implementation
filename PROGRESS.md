@@ -11,9 +11,20 @@
 | M3 cross-play tests | needs user devices | |
 | M4 hardening | | |
 
-## Blockers (user action needed)
-- [ ] Create GitHub repo `kanisterkopf-agent-collab/melonDS-android-multiplayer-implementation` (empty, no init).
-- [ ] Register NPCDev's SSH pubkey on GitHub (auth currently fails).
+## Blockers
+- (none blocking coding) — reading CI logs needs a public repo or a PAT.
+
+## Done
+- [x] GitHub repo created by user (kanisterkopf-agent-collab/melonDS-android-multiplayer-implementation).
+- [x] SSH key registered (account key "Rocky | Hermes-personal-agent01", fingerprint E0LE/o3oM/...).
+      Auth fix: OpenSSH expands `~`/config path via passwd home, not $HOME — use explicit
+      `ssh -i <abs path>`; wired repo-wide via `git config core.sshCommand`.
+- [x] Pushed master (909647ba) + feature/lan-multiplayer (344121f6); CI triggered on first push.
+
+## In flight
+- [ ] M1-prep: NPCDev writing docs/INTEGRATION-MAP.md (tmux session npcdev-m1, fusion+allow-all).
+- [ ] M0: first CI run result unverified.
 
 ## Log
 - 2026-12-27: repo cloned from upstream (909647ba) with submodules; scaffolding committed on `feature/lan-multiplayer`.
+- 2026-12-30: pushed both branches; NPCDev permission fix verified (--allow-all needed for ACP tool use).
