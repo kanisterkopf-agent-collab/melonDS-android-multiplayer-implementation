@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.FutureTask
 
 class EmulatorMessageQueue(private val eventHandler: EventHandler) {
 
@@ -47,9 +48,9 @@ class EmulatorMessageQueue(private val eventHandler: EventHandler) {
     private val dataBuffer = ByteBuffer.allocateDirect(DATA_SIZE_BYTES).order(ByteOrder.nativeOrder())
 
     fun start() {
-        handler.post {
+        val task = FutureTask(Runnable {
             if (isRunning) {
-                return@post
+                return@Runnable
             }
 
             val looper = Looper.myLooper() ?: throw IllegalStateException("Current thread does not have a Looper")
@@ -79,7 +80,9 @@ class EmulatorMessageQueue(private val eventHandler: EventHandler) {
 
                 MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT
             }
-        }
+        }, Unit)
+        check(handler.post(task)) { "Failed to start emulator message queue" }
+        task.get()
     }
 
     fun stop() {

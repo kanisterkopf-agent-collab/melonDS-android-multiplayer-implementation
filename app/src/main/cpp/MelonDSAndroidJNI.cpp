@@ -8,6 +8,10 @@
 #include <unistd.h>
 #include <cstdlib>
 #include <time.h>
+#include <mutex>
+#include <cctype>
+#include <cstring>
+#include <arpa/inet.h>
 #include <MelonDS.h>
 #include <MelonDSAudio.h>
 #include <RomGbaSlotConfig.h>
@@ -23,6 +27,8 @@
 #include "performancehint/PerformanceHintManagerFactory.h"
 
 #include "Platform.h"
+#include "LAN.h"
+#include "EmulatorMessageQueueJNI.h"
 
 enum GbaSlotType {
     NONE = 0,
@@ -40,7 +46,7 @@ pthread_t emuThread;
 pthread_mutex_t emuThreadMutex;
 pthread_cond_t emuThreadCond;
 
-bool started = false;
+std::atomic_bool started = false;
 bool stop;
 bool paused;
 std::atomic_bool isThreadReallyPaused = false;
@@ -58,8 +64,241 @@ static const int64_t FRAME_DURATION_60FPS_NS = 16666666;
 static const int64_t FRAME_DURATION_1000FPS_NS = 1000000; // 1ms. Used as frame time when fast-forward is enabled
 ThreadSafePerformanceHintSession* performanceHintSession = nullptr;
 
+namespace {
+enum class LanState : int32_t { Idle, Discovering, Hosting, Joined };
+enum class LanOperation : int32_t { Host, Join, Discovery };
+std::mutex lanControlMutex;
+LanState lanState = LanState::Idle;
+
+void lanEvent(int type, int32_t value)
+{
+    MelonDSAndroid::fireEmulatorEvent(type, sizeof(value), &value);
+}
+
+void setLanState(LanState state)
+{
+    if (lanState != state) {
+        lanState = state;
+        lanEvent(MelonDSAndroid::EVENT_LAN_STATE_CHANGED, static_cast<int32_t>(state));
+    }
+}
+
+bool lanFailure(LanOperation operation)
+{
+    lanEvent(MelonDSAndroid::EVENT_LAN_OPERATION_FAILED, static_cast<int32_t>(operation));
+    return false;
+}
+
+melonDS::LAN& lan()
+{
+    // MPInterface::Set replaces the instance, so retain discovery when joining.
+    if (melonDS::MPInterface::GetType() != melonDS::MPInterface_LAN)
+        melonDS::MPInterface::Set(melonDS::MPInterface_LAN);
+    return static_cast<melonDS::LAN&>(melonDS::MPInterface::Get());
+}
+
+bool javaUtf8(JNIEnv* env, jstring input, std::string& output)
+{
+    if (!input) return false;
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (!stringClass) return false;
+    jmethodID getBytes = env->GetMethodID(stringClass, "getBytes", "(Ljava/lang/String;)[B");
+    jstring charset = env->NewStringUTF("UTF-8");
+    if (!getBytes || !charset) return false;
+    auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(input, getBytes, charset));
+    env->DeleteLocalRef(charset);
+    env->DeleteLocalRef(stringClass);
+    if (!bytes) return false;
+    jsize size = env->GetArrayLength(bytes);
+    output.resize(size);
+    if (size) env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(&output[0]));
+    env->DeleteLocalRef(bytes);
+    return !env->ExceptionCheck();
+}
+
+bool validText(const std::string& text, size_t maxBytes)
+{
+    if (text.empty() || text.size() > maxBytes || text.find('\0') != std::string::npos) return false;
+    for (unsigned char c : text)
+        if (!std::isspace(c)) return true;
+    return false;
+}
+
+jstring fromUtf8(JNIEnv* env, const char* text, size_t maxBytes)
+{
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (!stringClass) return nullptr;
+    jmethodID constructor = env->GetMethodID(stringClass, "<init>", "([BLjava/lang/String;)V");
+    auto length = static_cast<jsize>(strnlen(text, maxBytes));
+    jbyteArray bytes = env->NewByteArray(length);
+    jstring charset = env->NewStringUTF("UTF-8");
+    if (!constructor || !bytes || !charset) return nullptr;
+    env->SetByteArrayRegion(bytes, 0, length, reinterpret_cast<const jbyte*>(text));
+    auto result = static_cast<jstring>(env->NewObject(stringClass, constructor, bytes, charset));
+    env->DeleteLocalRef(bytes);
+    env->DeleteLocalRef(charset);
+    env->DeleteLocalRef(stringClass);
+    return result;
+}
+
+std::string ipv4(melonDS::u32 address)
+{
+    return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 255) + "." +
+           std::to_string((address >> 8) & 255) + "." + std::to_string(address & 255);
+}
+}
+
 extern "C"
 {
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonEmulator_startLanHost(JNIEnv* env, jobject, jstring name, jint maxPlayers)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    std::string player;
+    if (!javaUtf8(env, name, player) || !validText(player, 31) || maxPlayers < 2 || maxPlayers > 16 ||
+        lanState == LanState::Hosting || lanState == LanState::Joined)
+        return lanFailure(LanOperation::Host);
+    auto& interface = lan();
+    if (lanState == LanState::Discovering) {
+        interface.EndDiscovery();
+        setLanState(LanState::Idle);
+    }
+    if (!interface.StartHost(player.c_str(), maxPlayers)) return lanFailure(LanOperation::Host);
+    setLanState(LanState::Hosting);
+    return true;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonEmulator_startLanDiscovery(JNIEnv*, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    if (lanState == LanState::Discovering) return true;
+    if (lanState != LanState::Idle || !lan().StartDiscovery())
+        return lanFailure(LanOperation::Discovery);
+    setLanState(LanState::Discovering);
+    return true;
+}
+
+JNIEXPORT void JNICALL
+Java_me_magnum_melonds_MelonEmulator_stopLanDiscovery(JNIEnv*, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    if (lanState == LanState::Discovering) {
+        lan().EndDiscovery();
+        setLanState(LanState::Idle);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonEmulator_startLanClient(JNIEnv* env, jobject, jstring name, jstring hostname)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    std::string player, host;
+    if (!javaUtf8(env, name, player) || !javaUtf8(env, hostname, host) ||
+        !validText(player, 31) || !validText(host, 253) ||
+        lanState == LanState::Hosting || lanState == LanState::Joined)
+        return lanFailure(LanOperation::Join);
+    ENetAddress resolved{};
+    if (enet_address_set_host(&resolved, host.c_str()) != 0)
+        return lanFailure(LanOperation::Join);
+    host = ipv4(ntohl(resolved.host));
+    auto& interface = lan();
+    bool wasDiscovering = lanState == LanState::Discovering;
+    if (wasDiscovering) {
+        interface.EndDiscovery();
+        setLanState(LanState::Idle);
+    }
+    if (!interface.StartClient(player.c_str(), host.c_str())) {
+        lanFailure(LanOperation::Join);
+        if (wasDiscovering) {
+            if (interface.StartDiscovery()) setLanState(LanState::Discovering);
+            else lanFailure(LanOperation::Discovery);
+        }
+        return false;
+    }
+    setLanState(LanState::Joined);
+    return true;
+}
+
+JNIEXPORT void JNICALL
+Java_me_magnum_melonds_MelonEmulator_endLanSession(JNIEnv*, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    if (melonDS::MPInterface::GetType() == melonDS::MPInterface_LAN) {
+        auto& interface = static_cast<melonDS::LAN&>(melonDS::MPInterface::Get());
+        if (lanState == LanState::Discovering) interface.EndDiscovery();
+        else if (lanState == LanState::Hosting || lanState == LanState::Joined) interface.EndSession();
+        melonDS::MPInterface::Set(melonDS::MPInterface_Local);
+    }
+    setLanState(LanState::Idle);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_me_magnum_melonds_MelonEmulator_getLanDiscoveryList(JNIEnv* env, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    std::map<melonDS::u32, melonDS::LAN::DiscoveryData> list;
+    if (lanState == LanState::Discovering || lanState == LanState::Hosting) {
+        auto& interface = lan();
+        if (!started) interface.Process();
+        list = interface.GetDiscoveryList();
+    }
+    jclass cls = env->FindClass("me/magnum/melonds/impl/emulator/LanLobby");
+    if (!cls) return nullptr;
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;III)V");
+    if (!ctor) return nullptr;
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(list.size()), cls, nullptr);
+    if (!result) return nullptr;
+    jsize i = 0;
+    for (const auto& entry : list) {
+        jstring host = env->NewStringUTF(ipv4(entry.first).c_str());
+        jstring name = fromUtf8(env, entry.second.SessionName, sizeof(entry.second.SessionName));
+        if (!host || !name) return nullptr;
+        jobject item = env->NewObject(cls, ctor, host, name, static_cast<jint>(entry.second.NumPlayers),
+                                      static_cast<jint>(entry.second.MaxPlayers), static_cast<jint>(entry.second.Status));
+        if (!item) return nullptr;
+        env->SetObjectArrayElement(result, i++, item);
+        env->DeleteLocalRef(host);
+        env->DeleteLocalRef(name);
+        env->DeleteLocalRef(item);
+    }
+    return result;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_me_magnum_melonds_MelonEmulator_getLanPlayerList(JNIEnv* env, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    std::vector<melonDS::LAN::Player> list;
+    if (lanState == LanState::Hosting || lanState == LanState::Joined) {
+        auto& interface = lan();
+        if (!started) interface.Process();
+        list = interface.GetPlayerList();
+    }
+    jclass cls = env->FindClass("me/magnum/melonds/impl/emulator/LanPlayer");
+    if (!cls) return nullptr;
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(ILjava/lang/String;ILjava/lang/String;JZ)V");
+    if (!ctor) return nullptr;
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(list.size()), cls, nullptr);
+    if (!result) return nullptr;
+    jsize i = 0;
+    for (const auto& player : list) {
+        jstring name = fromUtf8(env, player.Name, sizeof(player.Name));
+        // Player addresses are ENet network-order values; discovery keys are host-order.
+        jstring address = env->NewStringUTF(ipv4(ntohl(player.Address)).c_str());
+        if (!name || !address) return nullptr;
+        jobject item = env->NewObject(cls, ctor, static_cast<jint>(player.ID), name,
+                                      static_cast<jint>(player.Status), address,
+                                      static_cast<jlong>(player.Ping), static_cast<jboolean>(player.IsLocalPlayer));
+        if (!item) return nullptr;
+        env->SetObjectArrayElement(result, i++, item);
+        env->DeleteLocalRef(name);
+        env->DeleteLocalRef(address);
+        env->DeleteLocalRef(item);
+    }
+    return result;
+}
+
 JNIEXPORT void JNICALL
 Java_me_magnum_melonds_MelonEmulator_setupEmulator(JNIEnv* env, jobject thiz, jobject emulatorConfiguration, jobject cameraManager, jobject screenshotBuffer)
 {
@@ -250,10 +489,13 @@ Java_me_magnum_melonds_MelonEmulator_startEmulation(JNIEnv* env, jobject thiz)
 
     pthread_mutex_init(&emuThreadMutex, NULL);
     pthread_cond_init(&emuThreadCond, NULL);
-    pthread_create(&emuThread, NULL, emulate, NULL);
+    {
+        std::lock_guard<std::mutex> lock(lanControlMutex);
+        started = true;
+        pthread_create(&emuThread, NULL, emulate, NULL);
+    }
     pthread_setname_np(emuThread, "EmulatorThread");
 
-    started = true;
 }
 
 JNIEXPORT void JNICALL
@@ -458,11 +700,11 @@ Java_me_magnum_melonds_MelonEmulator_stopEmulation(JNIEnv* env, jobject thiz)
         pthread_mutex_lock(&emuThreadMutex);
         stop = true;
         paused = false;
-        started = false;
         pthread_cond_broadcast(&emuThreadCond);
         pthread_mutex_unlock(&emuThreadMutex);
 
         pthread_join(emuThread, NULL);
+        started = false;
         pthread_mutex_destroy(&emuThreadMutex);
         pthread_cond_destroy(&emuThreadCond);
     }

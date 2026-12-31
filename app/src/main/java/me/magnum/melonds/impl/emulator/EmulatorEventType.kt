@@ -74,4 +74,8 @@ enum class EmulatorEventType(val event: Int) {
      * * formated value string (`u8[32]`)
      */
     EventRALeaderboardAttemptCompleted(213),
+
+    /** LAN state / failed operation, respectively, as a native-endian i32. */
+    EventLanStateChanged(300),
+    EventLanOperationFailed(301),
 }

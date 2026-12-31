@@ -6,16 +6,30 @@ import me.magnum.melonds.domain.model.Cheat
 import me.magnum.melonds.domain.model.ConsoleType
 import me.magnum.melonds.domain.model.emulator.EmulatorEvent
 import me.magnum.melonds.domain.model.emulator.FirmwareLaunchResult
+import me.magnum.melonds.domain.model.emulator.MultiplayerEvent
 import me.magnum.melonds.domain.model.emulator.RomLaunchResult
 import me.magnum.melonds.domain.model.retroachievements.GameAchievementData
 import me.magnum.melonds.domain.model.retroachievements.RAEvent
 import me.magnum.melonds.domain.model.rom.Rom
+import me.magnum.melonds.impl.emulator.LanLobby
+import me.magnum.melonds.impl.emulator.LanPlayer
 import me.magnum.melonds.ui.emulator.rewind.model.RewindSaveState
 import me.magnum.melonds.ui.emulator.rewind.model.RewindWindow
 
 interface EmulatorManager {
 
     val emulatorEvents: Flow<EmulatorEvent>
+    val multiplayerEvents: Flow<MultiplayerEvent>
+    val lanLobbies: Flow<List<LanLobby>>
+    val lanPlayers: Flow<List<LanPlayer>>
+
+    suspend fun startLanHost(playerName: String, maxPlayers: Int): Boolean
+    suspend fun startLanClient(playerName: String, host: String): Boolean
+    suspend fun startLanDiscovery(): Boolean
+    suspend fun stopLanDiscovery()
+    suspend fun endLanSession()
+    suspend fun getLanDiscoveryList(): List<LanLobby>
+    suspend fun getLanPlayerList(): List<LanPlayer>
 
     suspend fun loadRom(rom: Rom, cheats: List<Cheat>): RomLaunchResult
 

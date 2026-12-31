@@ -4,9 +4,13 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import me.magnum.melonds.MelonEmulator
@@ -19,6 +23,7 @@ import me.magnum.melonds.domain.model.EmulatorConfiguration
 import me.magnum.melonds.domain.model.MicSource
 import me.magnum.melonds.domain.model.emulator.EmulatorEvent
 import me.magnum.melonds.domain.model.emulator.FirmwareLaunchResult
+import me.magnum.melonds.domain.model.emulator.MultiplayerEvent
 import me.magnum.melonds.domain.model.emulator.RomLaunchResult
 import me.magnum.melonds.domain.model.retroachievements.GameAchievementData
 import me.magnum.melonds.domain.model.retroachievements.RAEvent
@@ -45,6 +50,22 @@ class AndroidEmulatorManager(
     private val _emulatorEvents = MutableSharedFlow<EmulatorEvent>(extraBufferCapacity = Int.MAX_VALUE)
     override val emulatorEvents: Flow<EmulatorEvent> = _emulatorEvents.asSharedFlow()
 
+    private val _multiplayerEvents = MutableSharedFlow<MultiplayerEvent>(extraBufferCapacity = 64)
+    override val multiplayerEvents: Flow<MultiplayerEvent> = _multiplayerEvents.asSharedFlow()
+    override val lanLobbies: Flow<List<LanLobby>> = flow {
+        while (currentCoroutineContext().isActive) {
+            emit(getLanDiscoveryList())
+            delay(1_000)
+        }
+    }.distinctUntilChanged()
+    override val lanPlayers: Flow<List<LanPlayer>> = flow {
+        while (currentCoroutineContext().isActive) {
+            emit(getLanPlayerList())
+            delay(1_000)
+        }
+    }.distinctUntilChanged()
+    @Volatile private var emulatorStarted = false
+
     private val achievementsSharedFlow = MutableSharedFlow<RAEvent>(replay = 0, extraBufferCapacity = Int.MAX_VALUE)
 
     private val messageQueue = EmulatorMessageQueue { type, data ->
@@ -52,6 +73,10 @@ class AndroidEmulatorManager(
             EmulatorEventType.EventRumbleStart -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStart(data.getInt()))
             EmulatorEventType.EventRumbleStop -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStop)
             EmulatorEventType.EventEmulatorStop -> getStopReason(data.getInt())?.let { _emulatorEvents.tryEmit(EmulatorEvent.Stop(it)) }
+            EmulatorEventType.EventLanStateChanged ->
+                _multiplayerEvents.tryEmit(MultiplayerEvent.StateChanged(MultiplayerEvent.State.entries[data.getInt()]))
+            EmulatorEventType.EventLanOperationFailed ->
+                _multiplayerEvents.tryEmit(MultiplayerEvent.OperationFailed(MultiplayerEvent.Operation.entries[data.getInt()]))
             EmulatorEventType.EventRAAchievementPrimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementPrimed(data.getLong()))
             EmulatorEventType.EventRAAchievementTriggered -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementTriggered(data.getLong()))
             EmulatorEventType.EventRAAchievementUnprimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementUnPrimed(data.getLong()))
@@ -84,63 +109,122 @@ class AndroidEmulatorManager(
         }
     }
 
+    override suspend fun startLanHost(playerName: String, maxPlayers: Int): Boolean = withContext(Dispatchers.IO) {
+        messageQueue.start()
+        MelonEmulator.startLanHost(playerName, maxPlayers)
+    }
+
+    override suspend fun startLanClient(playerName: String, host: String): Boolean = withContext(Dispatchers.IO) {
+        messageQueue.start()
+        MelonEmulator.startLanClient(playerName, host)
+    }
+
+    override suspend fun startLanDiscovery(): Boolean = withContext(Dispatchers.IO) {
+        messageQueue.start()
+        MelonEmulator.startLanDiscovery()
+    }
+
+    override suspend fun stopLanDiscovery() = withContext(Dispatchers.IO) {
+        MelonEmulator.stopLanDiscovery()
+    }
+
+    override suspend fun endLanSession() = withContext(Dispatchers.IO) {
+        MelonEmulator.endLanSession()
+    }
+
+    override suspend fun getLanDiscoveryList(): List<LanLobby> = withContext(Dispatchers.IO) {
+        MelonEmulator.getLanDiscoveryList().toList()
+    }
+
+    override suspend fun getLanPlayerList(): List<LanPlayer> = withContext(Dispatchers.IO) {
+        MelonEmulator.getLanPlayerList().toList()
+    }
+
     override suspend fun loadRom(rom: Rom, cheats: List<Cheat>): RomLaunchResult {
         return withContext(Dispatchers.IO) {
-            val fileRomDocument = DocumentFile.fromSingleUri(context, rom.uri) ?: return@withContext RomLaunchResult.LaunchFailedRomNotFound
-            val fileRomProcessor = romFileProcessorFactory.getFileRomProcessorForDocument(fileRomDocument)
-            val romUri = fileRomProcessor?.getRealRomUri(rom) ?: return@withContext RomLaunchResult.LaunchFailedRomNotSupported
+            var launched = false
+            var configured = false
+            try {
+                if (emulatorStarted) stopEmulator()
+                val fileRomDocument = DocumentFile.fromSingleUri(context, rom.uri) ?: return@withContext RomLaunchResult.LaunchFailedRomNotFound
+                val fileRomProcessor = romFileProcessorFactory.getFileRomProcessorForDocument(fileRomDocument)
+                val romUri = fileRomProcessor?.getRealRomUri(rom) ?: return@withContext RomLaunchResult.LaunchFailedRomNotSupported
 
-            setupEmulator(getRomEmulatorConfiguration(rom))
+                setupEmulator(getRomEmulatorConfiguration(rom))
+                configured = true
 
-            val sram = try {
-                sramProvider.getSramForRom(rom)
-            } catch (exception: SramLoadException) {
-                return@withContext RomLaunchResult.LaunchFailedSramProblem(exception)
-            }
+                val sram = try {
+                    sramProvider.getSramForRom(rom)
+                } catch (exception: SramLoadException) {
+                    return@withContext RomLaunchResult.LaunchFailedSramProblem(exception)
+                }
 
-            val gbaSlotRomConfig = rom.config.gbaSlotConfig
-            val gbaSlotType = when (gbaSlotRomConfig) {
-                RomGbaSlotConfig.None -> MelonEmulator.GbaSlotType.NONE
-                is RomGbaSlotConfig.GbaRom -> MelonEmulator.GbaSlotType.GBA_ROM
-                RomGbaSlotConfig.MemoryExpansion -> MelonEmulator.GbaSlotType.MEMORY_EXPANSION
-                RomGbaSlotConfig.RumblePak -> MelonEmulator.GbaSlotType.RUMBLE_PAK
-                RomGbaSlotConfig.MotionPakHomebrew -> MelonEmulator.GbaSlotType.MOTION_PAK_HOMEBREW
-                RomGbaSlotConfig.MotionPakRetail -> MelonEmulator.GbaSlotType.MOTION_PAK_RETAIL
-            }
+                val gbaSlotRomConfig = rom.config.gbaSlotConfig
+                val gbaSlotType = when (gbaSlotRomConfig) {
+                    RomGbaSlotConfig.None -> MelonEmulator.GbaSlotType.NONE
+                    is RomGbaSlotConfig.GbaRom -> MelonEmulator.GbaSlotType.GBA_ROM
+                    RomGbaSlotConfig.MemoryExpansion -> MelonEmulator.GbaSlotType.MEMORY_EXPANSION
+                    RomGbaSlotConfig.RumblePak -> MelonEmulator.GbaSlotType.RUMBLE_PAK
+                    RomGbaSlotConfig.MotionPakHomebrew -> MelonEmulator.GbaSlotType.MOTION_PAK_HOMEBREW
+                    RomGbaSlotConfig.MotionPakRetail -> MelonEmulator.GbaSlotType.MOTION_PAK_RETAIL
+                }
 
-            val loadResult = MelonEmulator.loadRom(
-                romUri = romUri,
-                sramUri = sram,
-                gbaSlotType = gbaSlotType,
-                gbaRomUri = (gbaSlotRomConfig as? RomGbaSlotConfig.GbaRom)?.romPath,
-                gbaSramUri = (gbaSlotRomConfig as? RomGbaSlotConfig.GbaRom)?.savePath
-            )
-            if (loadResult.isTerminal || !isActive) {
-                cameraManager.stopCurrentCameraSource()
-                MelonEmulator.stopEmulation()
-                RomLaunchResult.LaunchFailed(loadResult)
-            } else {
-                messageQueue.start()
-                MelonEmulator.setupCheats(cheats.toTypedArray())
-                MelonEmulator.startEmulation()
+                val loadResult = MelonEmulator.loadRom(
+                    romUri = romUri,
+                    sramUri = sram,
+                    gbaSlotType = gbaSlotType,
+                    gbaRomUri = (gbaSlotRomConfig as? RomGbaSlotConfig.GbaRom)?.romPath,
+                    gbaSramUri = (gbaSlotRomConfig as? RomGbaSlotConfig.GbaRom)?.savePath
+                )
+                if (loadResult.isTerminal || !isActive) {
+                    RomLaunchResult.LaunchFailed(loadResult)
+                } else {
+                    messageQueue.start()
+                    MelonEmulator.setupCheats(cheats.toTypedArray())
+                    MelonEmulator.startEmulation()
 
-                RomLaunchResult.LaunchSuccessful(loadResult != MelonEmulator.LoadResult.SUCCESS_GBA_FAILED)
+                    emulatorStarted = true
+                    launched = true
+                    RomLaunchResult.LaunchSuccessful(loadResult != MelonEmulator.LoadResult.SUCCESS_GBA_FAILED)
+                }
+            } finally {
+                if (!launched) {
+                    MelonEmulator.endLanSession()
+                    if (configured) {
+                        cameraManager.stopCurrentCameraSource()
+                        MelonEmulator.stopEmulation()
+                    }
+                }
             }
         }
     }
 
     override suspend fun loadFirmware(consoleType: ConsoleType): FirmwareLaunchResult {
         return withContext(Dispatchers.IO) {
-            setupEmulator(getFirmwareEmulatorConfiguration(consoleType))
-            val result = MelonEmulator.bootFirmware()
-            if (result != MelonEmulator.FirmwareLoadResult.SUCCESS) {
-                cameraManager.stopCurrentCameraSource()
-                MelonEmulator.stopEmulation()
-                FirmwareLaunchResult.LaunchFailed(result)
-            } else {
-                messageQueue.start()
-                MelonEmulator.startEmulation()
-                FirmwareLaunchResult.LaunchSuccessful
+            var launched = false
+            var configured = false
+            try {
+                if (emulatorStarted) stopEmulator()
+                setupEmulator(getFirmwareEmulatorConfiguration(consoleType))
+                configured = true
+                val result = MelonEmulator.bootFirmware()
+                if (result != MelonEmulator.FirmwareLoadResult.SUCCESS || !isActive) {
+                    FirmwareLaunchResult.LaunchFailed(result)
+                } else {
+                    messageQueue.start()
+                    MelonEmulator.startEmulation()
+                    emulatorStarted = true
+                    launched = true
+                    FirmwareLaunchResult.LaunchSuccessful
+                }
+            } finally {
+                if (!launched) {
+                    MelonEmulator.endLanSession()
+                    if (configured) {
+                        cameraManager.stopCurrentCameraSource()
+                        MelonEmulator.stopEmulation()
+                    }
+                }
             }
         }
     }
@@ -214,12 +298,15 @@ class AndroidEmulatorManager(
     }
 
     override fun stopEmulator() {
+        MelonEmulator.endLanSession()
         MelonEmulator.stopEmulation()
+        emulatorStarted = false
         cameraManager.stopCurrentCameraSource()
         messageQueue.stop()
     }
 
     override fun cleanEmulator() {
+        MelonEmulator.endLanSession()
         cameraManager.dispose()
         messageQueue.cleanup()
     }

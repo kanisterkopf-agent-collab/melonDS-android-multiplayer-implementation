@@ -8,12 +8,22 @@ import me.magnum.melonds.domain.model.Input
 import me.magnum.melonds.domain.model.retroachievements.RASimpleAchievement
 import me.magnum.melonds.domain.model.retroachievements.RASimpleLeaderboard
 import me.magnum.melonds.domain.model.retroachievements.RASimpleRuntimeAchievement
+import me.magnum.melonds.impl.emulator.LanLobby
+import me.magnum.melonds.impl.emulator.LanPlayer
 import me.magnum.melonds.ui.emulator.render.FrameRenderCallback
 import me.magnum.melonds.ui.emulator.rewind.model.RewindSaveState
 import me.magnum.melonds.ui.emulator.rewind.model.RewindWindow
 import java.nio.ByteBuffer
 
 object MelonEmulator {
+    external fun startLanHost(playerName: String, maxPlayers: Int): Boolean
+    external fun startLanClient(playerName: String, host: String): Boolean
+    external fun startLanDiscovery(): Boolean
+    external fun stopLanDiscovery()
+    external fun endLanSession()
+    external fun getLanDiscoveryList(): Array<LanLobby>
+    external fun getLanPlayerList(): Array<LanPlayer>
+
     enum class LoadResult(val isTerminal: Boolean) {
         SUCCESS(false),
         SUCCESS_GBA_FAILED(false),
