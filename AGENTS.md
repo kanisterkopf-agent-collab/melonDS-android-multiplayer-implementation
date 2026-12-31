@@ -25,6 +25,14 @@ to the Android port, interoperable with desktop melonDS 1.1+. Reference game: Ma
   (`MPSettingsDialog.cpp` + the LAN host/join call sites — find them, don't guess).
 - Build config: compileSdk 37, minSdk 24, NDK 28.0.13004108, JVM 21, Kotlin 2.4.10, Gradle 9.7.1.
 - `docs/INTEGRATION-MAP.md` (once present) is the authoritative file-by-file change list for M1/M2. Read it before coding.
+- Threading model verified (2026-12-31, do not re-derive): Qt calls `StartHost/StartClient/StartDiscovery/EndDiscovery`
+  from the UI thread while the emu thread pumps `MPInterface::Get().Process()` every loop iteration
+  (qt_sdl/EmuThread.cpp:156). The Android emu loop ALREADY does the same pump (app/src/main/cpp/MelonDS.cpp:207-209).
+  LAN shared state (Players/DiscoveryList) is mutex-guarded in the core (LAN.cpp PlayersMutex/DiscoveryMutex);
+  the blocking `ProcessLAN(2)` path runs on the emu thread inside the emulated WiFi code — same as desktop, by design.
+  Therefore M1 JNI calls map 1:1 onto the Qt dialog calls: `MPInterface::Set(MPInterface_LAN)` + `LAN::StartHost/
+  StartClient/StartDiscovery/EndDiscovery/EndSession/GetDiscoveryList/GetPlayerList` (symbols verified in
+  src/net/LAN.h:86-93). No extra core locking or worker threads are needed; do not redesign this.
 
 ## Testing reality
 No on-device or desktop emulator here. Functional verification happens on the user's phone +
