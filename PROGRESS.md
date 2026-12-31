@@ -1,15 +1,15 @@
 # PROGRESS
 
-## Status: M2 in progress
+## Status: M2 done — M3 (on-device cross-play) needs the user
 
 | Milestone | State | Notes |
 |---|---|---|
-| M0 CI baseline | **green** | run 53016899945; APK artifact uploads (144 MB debug APK) |
+| M0 CI baseline | **green** | runs 53016899945, 53019858215 |
 | M1-prep integration map | done | `docs/INTEGRATION-MAP.md` (c2927338) |
 | M1 JNI surface | **done, CI-validated** | 33eae6d5 + compile fix 0678b890 |
-| M2 Kotlin UI | in progress | dispatched to NPCDev |
-| M3 cross-play tests | needs user devices | phone + desktop melonDS 1.1, Mario Kart DS |
-| M4 hardening | | |
+| M2 Kotlin UI | **done, CI-validated** | 45da3f47 (run 53019858215 green) |
+| M3 cross-play tests | **blocked on user devices** | see docs/PLAN.md testing recipe |
+| M4 hardening | after M3 findings | |
 
 ## Blockers
 - (none blocking coding)
@@ -27,10 +27,12 @@
 - [x] First green build + APK artifact uploaded.
 
 ## In flight
-- [ ] M2 Kotlin UI (NPCDev, tmux npcdev-cli, copilot -p --allow-all --model fusion).
+- [ ] M3 on-device cross-play (user: install CI APK; desktop melonDS 1.1 same network; Mario Kart DS).
 
 ## Log
 - 2026-12-27: repo cloned from upstream (909647ba) with submodules; scaffolding committed on `feature/lan-multiplayer`.
 - 2026-12-30: pushed both branches; NPCDev permission fix verified (--allow-all needed for ACP tool use).
 - 2026-12-31: M1 delivered+reviewed; CI debugging (OOM, hoist, APK glob) — first green build (run 53016899945);
   M2 dispatched.
+- 2026-12-31: M2 delivered (45da3f47), reviewed, CI green (run 53019858215). All code milestones validated;
+  remaining work is on-device cross-play (M3).
