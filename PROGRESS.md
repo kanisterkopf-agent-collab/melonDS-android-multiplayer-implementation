@@ -1,30 +1,36 @@
 # PROGRESS
 
-## Status: M1-prep in progress
+## Status: M2 in progress
 
 | Milestone | State | Notes |
 |---|---|---|
-| M0 CI baseline | workflow written, untested | first push will validate |
-| M1-prep integration map | assigned to NPCDev | → docs/INTEGRATION-MAP.md |
-| M1 JNI surface | blocked on map | |
-| M2 Kotlin UI | blocked on M1 | |
-| M3 cross-play tests | needs user devices | |
+| M0 CI baseline | **green** | run 53016899945; APK artifact uploads (144 MB debug APK) |
+| M1-prep integration map | done | `docs/INTEGRATION-MAP.md` (c2927338) |
+| M1 JNI surface | **done, CI-validated** | 33eae6d5 + compile fix 0678b890 |
+| M2 Kotlin UI | in progress | dispatched to NPCDev |
+| M3 cross-play tests | needs user devices | phone + desktop melonDS 1.1, Mario Kart DS |
 | M4 hardening | | |
 
 ## Blockers
-- (none blocking coding) — reading CI logs needs a public repo or a PAT.
+- (none blocking coding)
 
 ## Done
-- [x] GitHub repo created by user (kanisterkopf-agent-collab/melonDS-android-multiplayer-implementation).
-- [x] SSH key registered (account key "Rocky | Hermes-personal-agent01", fingerprint E0LE/o3oM/...).
-      Auth fix: OpenSSH expands `~`/config path via passwd home, not $HOME — use explicit
-      `ssh -i <abs path>`; wired repo-wide via `git config core.sshCommand`.
-- [x] Pushed master (909647ba) + feature/lan-multiplayer (344121f6); CI triggered on first push.
+- [x] GitHub repo created by user (kanisterkopf-agent-collab/melonDS-android-multiplayer-implementation), public.
+- [x] SSH key registered; auth via explicit `-i` (OpenSSH ignores $HOME for config); wired via `core.sshCommand`.
+- [x] Pushed master (909647ba) + feature/lan-multiplayer (344121f6).
+- [x] M1-prep integration map (c2927338) — reviewed, accepted.
+- [x] M1 JNI surface (33eae6d5) — reviewed: verified-symbol-only API use, MPInterface::Set-replaces-instance
+      handled, event pipe hardened (mutex + 128B bounds + EINTR-retried writev), ODR fix, lifecycle cleanup
+      on failed launches.
+- [x] CI brought green: gradlew exec bit (48897541), Kotlin daemon heap 1536m→4096m + kotlin.daemon.jvmargs
+      (9f160a68), MultiplayerEvent hoisted top-level (0678b890), flavored APK path glob (ca303498).
+- [x] First green build + APK artifact uploaded.
 
 ## In flight
-- [ ] M1-prep: NPCDev writing docs/INTEGRATION-MAP.md (tmux session npcdev-m1, fusion+allow-all).
-- [ ] M0: first CI run result unverified.
+- [ ] M2 Kotlin UI (NPCDev, tmux npcdev-cli, copilot -p --allow-all --model fusion).
 
 ## Log
 - 2026-12-27: repo cloned from upstream (909647ba) with submodules; scaffolding committed on `feature/lan-multiplayer`.
 - 2026-12-30: pushed both branches; NPCDev permission fix verified (--allow-all needed for ACP tool use).
+- 2026-12-31: M1 delivered+reviewed; CI debugging (OOM, hoist, APK glob) — first green build (run 53016899945);
+  M2 dispatched.
