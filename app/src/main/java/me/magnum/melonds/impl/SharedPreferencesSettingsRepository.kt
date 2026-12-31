@@ -69,6 +69,18 @@ class SharedPreferencesSettingsRepository(
     preferencesCoroutineScope: CoroutineScope,
 ) : SettingsRepository, OnSharedPreferenceChangeListener {
 
+    override fun getLanPlayerName(): String {
+        val deviceName = android.provider.Settings.Global.getString(context.contentResolver, "device_name")
+            ?.trim().orEmpty().ifEmpty { Build.MODEL?.trim().orEmpty() }.ifEmpty { "Player" }
+        var defaultName = deviceName
+        while (defaultName.toByteArray(Charsets.UTF_8).size > 31) {
+            defaultName = defaultName.substring(0, Character.offsetByCodePoints(defaultName, defaultName.length, -1)).trimEnd()
+        }
+        return preferences.getString("lan_player_name", null)?.trim().orEmpty().ifEmpty { defaultName.ifEmpty { "Player" } }
+    }
+
+    override fun getLanHostPlayerCount(): Int = preferences.getInt("lan_host_player_count", 4).coerceIn(2, 16)
+
     companion object {
         private const val TAG = "SPSettingsRepository"
         private const val CONTROLLER_CONFIG_FILE = "controller_config.json"

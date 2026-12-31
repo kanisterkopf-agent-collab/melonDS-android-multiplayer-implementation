@@ -147,6 +147,7 @@ dependencies {
     implementation(libs.compose.markdown)
     implementation(libs.compose.material)
     implementation(libs.compose.material3)
+    implementation(libs.material3.core)
     implementation(libs.compose.material.icons)
     implementation(libs.compose.navigation)
     implementation(libs.compose.ui)

@@ -49,6 +49,7 @@ import me.magnum.melonds.domain.model.SaveStateSlot
 import me.magnum.melonds.domain.model.emulator.EmulatorEvent
 import me.magnum.melonds.domain.model.emulator.EmulatorSessionUpdateAction
 import me.magnum.melonds.domain.model.emulator.FirmwareLaunchResult
+import me.magnum.melonds.domain.model.emulator.MultiplayerEvent
 import me.magnum.melonds.domain.model.emulator.RomLaunchResult
 import me.magnum.melonds.domain.model.layout.BackgroundMode
 import me.magnum.melonds.domain.model.layout.Insets
@@ -178,8 +179,14 @@ class EmulatorViewModel @Inject constructor(
     fun relaunchWithNewArgs(args: LaunchArgs) {
         if (_emulatorState.value.isRunning()) {
             stopEmulator()
+            launchEmulator(args)
+        } else {
+            sessionCoroutineScope.cancel()
+            viewModelScope.launch {
+                emulatorManager.endLanSession()
+                launchEmulator(args)
+            }
         }
-        launchEmulator(args)
     }
 
     fun onRomLaunchValidated(rom: Rom) {
@@ -425,6 +432,7 @@ class EmulatorViewModel @Inject constructor(
             is RomPauseMenuOption -> {
                 when (option) {
                     RomPauseMenuOption.SETTINGS -> _uiEvent.tryEmit(EmulatorUiEvent.OpenScreen.SettingsScreen)
+                    RomPauseMenuOption.MULTIPLAYER -> _uiEvent.tryEmit(EmulatorUiEvent.OpenScreen.MultiplayerScreen)
                     RomPauseMenuOption.SAVE_STATE -> {
                         (_emulatorState.value as? EmulatorState.RunningRom)?.let {
                             val saveStateSlots = getRomSaveStateSlots(it.rom)
@@ -460,6 +468,7 @@ class EmulatorViewModel @Inject constructor(
             is FirmwarePauseMenuOption -> {
                 when (option) {
                     FirmwarePauseMenuOption.SETTINGS -> _uiEvent.tryEmit(EmulatorUiEvent.OpenScreen.SettingsScreen)
+                    FirmwarePauseMenuOption.MULTIPLAYER -> _uiEvent.tryEmit(EmulatorUiEvent.OpenScreen.MultiplayerScreen)
                     FirmwarePauseMenuOption.RESET -> resetEmulator()
                     FirmwarePauseMenuOption.EXIT -> {
                         emulatorManager.stopEmulator()
@@ -471,6 +480,7 @@ class EmulatorViewModel @Inject constructor(
     }
 
     fun onOpenRewind() {
+        if (blockLanStateAction()) return
         if (!settingsRepository.isRewindEnabled()) {
             _toastEvent.tryEmit(ToastEvent.RewindNotEnabled)
             return
@@ -489,12 +499,14 @@ class EmulatorViewModel @Inject constructor(
     }
 
     fun rewindToState(rewindSaveState: RewindSaveState) {
+        if (blockLanStateAction()) return
         sessionCoroutineScope.launch {
             emulatorManager.loadRewindState(rewindSaveState)
         }
     }
 
     fun saveStateToSlot(slot: SaveStateSlot) {
+        if (blockLanStateAction()) return
         sessionCoroutineScope.launch {
             (_emulatorState.value as? EmulatorState.RunningRom)?.let {
                 if (!saveRomState(it.rom, slot)) {
@@ -506,6 +518,7 @@ class EmulatorViewModel @Inject constructor(
     }
 
     fun loadStateFromSlot(slot: SaveStateSlot) {
+        if (blockLanStateAction()) return
         if (!slot.exists) {
             _toastEvent.tryEmit(ToastEvent.StateStateDoesNotExist)
         } else {
@@ -521,6 +534,7 @@ class EmulatorViewModel @Inject constructor(
     }
 
     fun doQuickSave() {
+        if (blockLanStateAction()) return
         val currentState = _emulatorState.value
         when (currentState) {
             is EmulatorState.RunningRom -> {
@@ -543,6 +557,7 @@ class EmulatorViewModel @Inject constructor(
     }
 
     fun doQuickLoad() {
+        if (blockLanStateAction()) return
         val currentState = _emulatorState.value
         when (currentState) {
             is EmulatorState.RunningRom -> {
@@ -996,12 +1011,23 @@ class EmulatorViewModel @Inject constructor(
 
     private fun filterRomPauseMenuOption(option: RomPauseMenuOption): Boolean {
         return when (option) {
-            RomPauseMenuOption.REWIND -> settingsRepository.isRewindEnabled() && emulatorSession.areSaveStateLoadsAllowed()
-            RomPauseMenuOption.LOAD_STATE -> emulatorSession.areSaveStateLoadsAllowed()
+            RomPauseMenuOption.REWIND -> !isLanActive() && settingsRepository.isRewindEnabled() && emulatorSession.areSaveStateLoadsAllowed()
+            RomPauseMenuOption.LOAD_STATE -> !isLanActive() && emulatorSession.areSaveStateLoadsAllowed()
+            RomPauseMenuOption.SAVE_STATE -> !isLanActive()
             RomPauseMenuOption.CHEATS -> emulatorSession.areCheatsEnabled()
             RomPauseMenuOption.VIEW_ACHIEVEMENTS -> emulatorSession.areRetroAchievementsEnabled()
             else -> true
         }
+    }
+
+    private fun isLanActive(): Boolean = emulatorManager.lanState.value.let {
+        it == MultiplayerEvent.State.Hosting || it == MultiplayerEvent.State.Joined
+    }
+
+    private fun blockLanStateAction(): Boolean {
+        if (!isLanActive()) return false
+        _toastEvent.tryEmit(ToastEvent.MultiplayerStateUnavailable)
+        return true
     }
 
     private fun ensureEmulatorIsRunning(): Flow<Unit> {

@@ -78,6 +78,7 @@ fun RomListScreen(
     onRefresh: () -> Unit,
     onDirectorySelected: (Uri) -> Unit,
     onNavigateToSettings: () -> Unit,
+    onNavigateToMultiplayer: () -> Unit,
     onNavigateToDsiWareManager: () -> Unit,
     retrieveRomIcon: suspend (Rom) -> RomIcon,
 ) {
@@ -128,6 +129,7 @@ fun RomListScreen(
                         onNavigateToDsiWareManager = onNavigateToDsiWareManager,
                         onRefresh = onRefresh,
                         onNavigateToSettings = onNavigateToSettings,
+                        onNavigateToMultiplayer = onNavigateToMultiplayer,
                     )
                 }
             }
@@ -170,6 +172,7 @@ private fun RomListTopBar(
     onNavigateToDsiWareManager: () -> Unit,
     onRefresh: () -> Unit,
     onNavigateToSettings: () -> Unit,
+    onNavigateToMultiplayer: () -> Unit,
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
     var showFirmwareMenu by remember { mutableStateOf(false) }
@@ -308,6 +311,12 @@ private fun RomListTopBar(
                             expanded = showOverflowMenu,
                             onDismissRequest = { onOverflowMenuChange(false) },
                         ) {
+                            DropdownMenuItem(onClick = {
+                                onOverflowMenuChange(false)
+                                onNavigateToMultiplayer()
+                            }) {
+                                Text(stringResource(R.string.multiplayer))
+                            }
                             DropdownMenuItem(onClick = {
                                 onOverflowMenuChange(false)
                                 onNavigateToDsiWareManager()

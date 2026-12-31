@@ -21,6 +21,7 @@ object MelonEmulator {
     external fun startLanDiscovery(): Boolean
     external fun stopLanDiscovery()
     external fun endLanSession()
+    external fun getLanState(): Int
     external fun getLanDiscoveryList(): Array<LanLobby>
     external fun getLanPlayerList(): Array<LanPlayer>
 

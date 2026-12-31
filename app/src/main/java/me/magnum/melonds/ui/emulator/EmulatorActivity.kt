@@ -23,6 +23,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
@@ -106,6 +107,8 @@ import me.magnum.melonds.ui.emulator.ui.RewindWindowUi
 import me.magnum.melonds.ui.layouteditor.model.LayoutTarget
 import me.magnum.melonds.ui.settings.SettingsActivity
 import me.magnum.melonds.ui.theme.MelonTheme
+import me.magnum.melonds.ui.multiplayer.MultiplayerScreen
+import me.magnum.melonds.ui.multiplayer.MultiplayerViewModel
 import java.text.SimpleDateFormat
 import javax.inject.Inject
 
@@ -133,6 +136,8 @@ class EmulatorActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivityEmulatorBinding
+    private val multiplayerViewModel: MultiplayerViewModel by viewModels()
+    private var multiplayerOpen = false
     private val viewModel: EmulatorViewModel by viewModels(
         extrasProducer = {
             val extras = MutableCreationExtras(defaultViewModelCreationExtras)
@@ -472,6 +477,7 @@ class EmulatorActivity : AppCompatActivity() {
                         ToastEvent.QuickSaveSuccessful -> R.string.saved to Toast.LENGTH_SHORT
                         ToastEvent.QuickLoadSuccessful -> R.string.loaded to Toast.LENGTH_SHORT
                         ToastEvent.RewindNotEnabled -> R.string.rewind_not_enabled to Toast.LENGTH_SHORT
+                        ToastEvent.MultiplayerStateUnavailable -> R.string.multiplayer_state_disabled to Toast.LENGTH_LONG
                         ToastEvent.RewindNotAvailableWhileRAHardcoreModeEnabled -> R.string.rewind_unavailable_ra_hardcore_enabled to Toast.LENGTH_LONG
                         ToastEvent.StateLoadFailed -> R.string.failed_load_state to Toast.LENGTH_SHORT
                         ToastEvent.StateSaveFailed -> R.string.failed_save_state to Toast.LENGTH_SHORT
@@ -506,6 +512,7 @@ class EmulatorActivity : AppCompatActivity() {
                             val settingsIntent = Intent(this@EmulatorActivity, SettingsActivity::class.java)
                             settingsLauncher.launch(settingsIntent)
                         }
+                        EmulatorUiEvent.OpenScreen.MultiplayerScreen -> showMultiplayer()
                         is EmulatorUiEvent.ShowPauseMenu -> showPauseMenu(it.pauseMenu)
                         is EmulatorUiEvent.ShowRewindWindow -> showRewindWindow(it.rewindWindow, it.windowPosition)
                         is EmulatorUiEvent.ShowRomSaveStates -> {
@@ -724,7 +731,7 @@ class EmulatorActivity : AppCompatActivity() {
         choreographerFrameRenderer.startRendering()
         emulatorMotionManager.resume()
 
-        if (!activeOverlays.hasActiveOverlays()) {
+        if (!activeOverlays.hasActiveOverlays() || multiplayerOpen) {
             disableScreenTimeOut()
             viewModel.resumeEmulator()
         }
@@ -876,6 +883,29 @@ class EmulatorActivity : AppCompatActivity() {
                     viewModel.resumeEmulator()
                 }
                 .show()
+    }
+
+    private fun showMultiplayer() {
+        multiplayerViewModel.refreshSettings()
+        multiplayerOpen = true
+        activeOverlays.addActiveOverlay(EmulatorOverlay.MULTIPLAYER)
+        // The LAN interface is pumped by the emulation loop while the screen is open.
+        viewModel.resumeEmulator()
+        val content = ComposeView(this)
+        val dialog = AlertDialog.Builder(this).setView(content).create()
+        dialog.setCanceledOnTouchOutside(false)
+        content.setContent {
+            MelonTheme {
+                MultiplayerScreen(multiplayerViewModel) { dialog.dismiss() }
+            }
+        }
+        dialog.setOnDismissListener {
+            multiplayerViewModel.close { }
+            multiplayerOpen = false
+            activeOverlays.removeActiveOverlay(EmulatorOverlay.MULTIPLAYER)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) viewModel.resumeEmulator()
+        }
+        dialog.show()
     }
 
     private fun disableScreenTimeOut() {

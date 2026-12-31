@@ -657,4 +657,37 @@
     <string name="multiplayer_error_discovery_failed">Discovery failed</string>
     <string name="multiplayer_error_lan_init_failed">Failed to initialize LAN session</string>
     <string name="multiplayer_error_permission_denied">Required permissions not granted</string>
+    <string name="multiplayer">Multiplayer</string>
+    <string name="multiplayer_settings_summary">LAN player name and host settings</string>
+    <string name="multiplayer_player_name">Player name</string>
+    <string name="multiplayer_max_players">Maximum players</string>
+    <string name="multiplayer_port">LAN port</string>
+    <string name="multiplayer_fixed_port" translatable="false">7064</string>
+    <string name="multiplayer_port_value">LAN port: %1$s</string>
+    <string name="multiplayer_please_wait">Please wait…</string>
+    <string name="multiplayer_host_address">Host name or IP address</string>
+    <string name="multiplayer_direct_connect">Direct connect</string>
+    <string name="multiplayer_find_games">Find LAN games</string>
+    <string name="multiplayer_refresh">Refresh</string>
+    <string name="multiplayer_leave">Leave session</string>
+    <string name="multiplayer_back">Back to games</string>
+    <string name="multiplayer_name_invalid">Enter a player name of at most 31 UTF-8 bytes.</string>
+    <string name="multiplayer_host_invalid">Enter a host name or IP address without a port.</string>
+    <string name="multiplayer_host_failed">Could not host the LAN session.</string>
+    <string name="multiplayer_join_failed">Could not connect to the LAN session.</string>
+    <string name="multiplayer_discovery_failed">Could not start LAN discovery.</string>
+    <string name="multiplayer_idle">No active session</string>
+    <string name="multiplayer_hosting">Hosting</string>
+    <string name="multiplayer_joined">Joined</string>
+    <string name="multiplayer_capacity">Maximum players: %1$d</string>
+    <string name="multiplayer_lobby_info">%1$s — %2$d / %3$d players — %4$s</string>
+    <string name="multiplayer_playing">Playing</string>
+    <string name="multiplayer_waiting">Waiting</string>
+    <string name="multiplayer_player_info">%1$s — %2$s — %3$s — %4$d ms</string>
+    <string name="multiplayer_player_host">Host</string>
+    <string name="multiplayer_player_client">Client</string>
+    <string name="multiplayer_player_connecting">Connecting</string>
+    <string name="multiplayer_player_disconnected">Disconnected</string>
+    <string name="multiplayer_player_unknown">Unknown</string>
+    <string name="multiplayer_state_disabled">Save states and rewind are unavailable during LAN multiplayer.</string>
 </resources>

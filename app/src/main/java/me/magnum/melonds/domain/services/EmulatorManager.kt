@@ -2,6 +2,7 @@ package me.magnum.melonds.domain.services
 
 import android.net.Uri
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import me.magnum.melonds.domain.model.Cheat
 import me.magnum.melonds.domain.model.ConsoleType
 import me.magnum.melonds.domain.model.emulator.EmulatorEvent
@@ -20,6 +21,7 @@ interface EmulatorManager {
 
     val emulatorEvents: Flow<EmulatorEvent>
     val multiplayerEvents: Flow<MultiplayerEvent>
+    val lanState: StateFlow<MultiplayerEvent.State>
     val lanLobbies: Flow<List<LanLobby>>
     val lanPlayers: Flow<List<LanPlayer>>
 

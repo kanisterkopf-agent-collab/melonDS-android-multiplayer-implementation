@@ -15,6 +15,9 @@ import java.util.UUID
 interface SettingsRepository {
     suspend fun getEmulatorConfiguration(): EmulatorConfiguration
 
+    fun getLanPlayerName(): String
+    fun getLanHostPlayerCount(): Int
+
     fun getTheme(): Theme
     fun getFastForwardSpeedMultiplier(): Float
     fun isRewindEnabled(): Boolean

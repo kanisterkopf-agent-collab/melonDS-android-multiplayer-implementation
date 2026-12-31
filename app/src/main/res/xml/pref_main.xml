@@ -2,6 +2,12 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
         xmlns:app="http://schemas.android.com/apk/res-auto">
     <Preference
+            android:title="@string/multiplayer"
+            android:summary="@string/multiplayer_settings_summary"
+            app:icon="@drawable/ic_settings"
+            android:fragment="me.magnum.melonds.ui.settings.fragments.MultiplayerPreferencesFragment" />
+
+    <Preference
             android:title="@string/category_general"
             android:summary="@string/category_general_summary"
             app:icon="@drawable/ic_settings"

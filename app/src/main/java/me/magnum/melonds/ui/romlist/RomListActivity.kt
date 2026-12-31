@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -33,6 +34,8 @@ import me.magnum.melonds.ui.common.melonTextButtonColors
 import me.magnum.melonds.ui.common.rom.EmulatorLaunchValidatorDelegate
 import me.magnum.melonds.ui.dsiwaremanager.DSiWareManagerActivity
 import me.magnum.melonds.ui.emulator.EmulatorActivity
+import me.magnum.melonds.ui.multiplayer.MultiplayerScreen
+import me.magnum.melonds.ui.multiplayer.MultiplayerViewModel
 import me.magnum.melonds.ui.romdetails.RomDetailsActivity
 import me.magnum.melonds.ui.romlist.ui.DownloadProgressDialog
 import me.magnum.melonds.ui.romlist.ui.NightlyUpdateDialog
@@ -46,6 +49,7 @@ class RomListActivity : AppCompatActivity() {
 
     private val viewModel: RomListViewModel by viewModels()
     private val updatesViewModel: UpdatesViewModel by viewModels()
+    private val multiplayerViewModel: MultiplayerViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -76,6 +80,7 @@ class RomListActivity : AppCompatActivity() {
             var currentUpdate by remember { mutableStateOf<AppUpdate?>(null) }
             var downloadProgress by remember { mutableStateOf<DownloadProgress?>(null) }
             var showInvalidDirectoryDialog by remember { mutableStateOf(false) }
+            var showMultiplayer by rememberSaveable { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {
                 updatesViewModel.appUpdate.collectLatest {
@@ -107,39 +112,47 @@ class RomListActivity : AppCompatActivity() {
             }
 
             MelonTheme {
-                RomListScreen(
-                    roms = roms,
-                    isRefreshing = romScanningStatus == RomScanningStatus.SCANNING,
-                    hasSearchDirectories = hasSearchDirectories,
-                    onSearchQueryChange = viewModel::setRomSearchQuery,
-                    onSortChange = viewModel::setRomSorting,
-                    onFirmwareBoot = { consoleType ->
-                        emulatorLauncherValidatorDelegate.validateFirmware(consoleType)
-                    },
-                    onRomSelected = { rom ->
-                        viewModel.setRomLastPlayedNow(rom)
-                        emulatorLauncherValidatorDelegate.validateRom(rom)
-                    },
-                    onRomConfigClick = { rom ->
-                        val intent = Intent(this@RomListActivity, RomDetailsActivity::class.java).apply {
-                            putExtra(RomDetailsActivity.KEY_ROM, RomParcelable(rom))
-                        }
-                        startActivity(intent)
-                    },
-                    onRefresh = viewModel::refreshRoms,
-                    onDirectorySelected = viewModel::addRomSearchDirectory,
-                    onNavigateToSettings = {
-                        val intent = Intent(this@RomListActivity, SettingsActivity::class.java)
-                        startActivity(intent)
-                    },
-                    onNavigateToDsiWareManager = {
-                        val intent = Intent(this@RomListActivity, DSiWareManagerActivity::class.java)
-                        startActivity(intent)
-                    },
-                    retrieveRomIcon = { rom ->
-                        viewModel.getRomIcon(rom)
-                    },
-                )
+                if (showMultiplayer) {
+                    MultiplayerScreen(multiplayerViewModel) { showMultiplayer = false }
+                } else {
+                    RomListScreen(
+                        roms = roms,
+                        isRefreshing = romScanningStatus == RomScanningStatus.SCANNING,
+                        hasSearchDirectories = hasSearchDirectories,
+                        onSearchQueryChange = viewModel::setRomSearchQuery,
+                        onSortChange = viewModel::setRomSorting,
+                        onFirmwareBoot = { consoleType ->
+                            emulatorLauncherValidatorDelegate.validateFirmware(consoleType)
+                        },
+                        onRomSelected = { rom ->
+                            viewModel.setRomLastPlayedNow(rom)
+                            emulatorLauncherValidatorDelegate.validateRom(rom)
+                        },
+                        onRomConfigClick = { rom ->
+                            val intent = Intent(this@RomListActivity, RomDetailsActivity::class.java).apply {
+                                putExtra(RomDetailsActivity.KEY_ROM, RomParcelable(rom))
+                            }
+                            startActivity(intent)
+                        },
+                        onRefresh = viewModel::refreshRoms,
+                        onDirectorySelected = viewModel::addRomSearchDirectory,
+                        onNavigateToSettings = {
+                            val intent = Intent(this@RomListActivity, SettingsActivity::class.java)
+                            startActivity(intent)
+                        },
+                        onNavigateToMultiplayer = {
+                            multiplayerViewModel.refreshSettings()
+                            showMultiplayer = true
+                        },
+                        onNavigateToDsiWareManager = {
+                            val intent = Intent(this@RomListActivity, DSiWareManagerActivity::class.java)
+                            startActivity(intent)
+                        },
+                        retrieveRomIcon = { rom ->
+                            viewModel.getRomIcon(rom)
+                        },
+                    )
+                }
 
                 currentUpdate?.let { update ->
                     when (update.type) {

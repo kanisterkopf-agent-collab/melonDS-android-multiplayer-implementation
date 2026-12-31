@@ -187,6 +187,8 @@ Java_me_magnum_melonds_MelonEmulator_stopLanDiscovery(JNIEnv*, jobject)
         lan().EndDiscovery();
         setLanState(LanState::Idle);
     }
+    if (lanState == LanState::Idle && melonDS::MPInterface::GetType() == melonDS::MPInterface_LAN)
+        melonDS::MPInterface::Set(melonDS::MPInterface_Local);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -231,6 +233,13 @@ Java_me_magnum_melonds_MelonEmulator_endLanSession(JNIEnv*, jobject)
         melonDS::MPInterface::Set(melonDS::MPInterface_Local);
     }
     setLanState(LanState::Idle);
+}
+
+JNIEXPORT jint JNICALL
+Java_me_magnum_melonds_MelonEmulator_getLanState(JNIEnv*, jobject)
+{
+    std::lock_guard<std::mutex> lock(lanControlMutex);
+    return static_cast<jint>(lanState);
 }
 
 JNIEXPORT jobjectArray JNICALL

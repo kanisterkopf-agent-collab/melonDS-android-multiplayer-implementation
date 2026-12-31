@@ -3,15 +3,21 @@ package me.magnum.melonds.impl.emulator
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.magnum.melonds.MelonEmulator
 import me.magnum.melonds.common.PermissionHandler
@@ -47,11 +53,88 @@ class AndroidEmulatorManager(
     private val cameraManager: DSiCameraSourceMultiplexer,
 ) : EmulatorManager {
 
-    private val _emulatorEvents = MutableSharedFlow<EmulatorEvent>(extraBufferCapacity = Int.MAX_VALUE)
-    override val emulatorEvents: Flow<EmulatorEvent> = _emulatorEvents.asSharedFlow()
+    companion object InternalStopReason {
+        private const val GBAModeNotSupported = 2
+        private const val BadExceptionRegion = 3
+        private const val PowerOff = 4
 
-    private val _multiplayerEvents = MutableSharedFlow<MultiplayerEvent>(extraBufferCapacity = 64)
+        private val _emulatorEvents = MutableSharedFlow<EmulatorEvent>(extraBufferCapacity = Int.MAX_VALUE)
+        private val _multiplayerEvents = MutableSharedFlow<MultiplayerEvent>(extraBufferCapacity = 64)
+        private val _lanState = MutableStateFlow(MultiplayerEvent.State.Idle)
+        @Volatile private var emulatorStarted = false
+        private val achievementsSharedFlow = MutableSharedFlow<RAEvent>(replay = 0, extraBufferCapacity = Int.MAX_VALUE)
+
+        private val messageQueue = EmulatorMessageQueue { type, data ->
+            when (type) {
+                EmulatorEventType.EventRumbleStart -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStart(data.getInt()))
+                EmulatorEventType.EventRumbleStop -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStop)
+                EmulatorEventType.EventEmulatorStop -> getStopReason(data.getInt())?.let { _emulatorEvents.tryEmit(EmulatorEvent.Stop(it)) }
+                EmulatorEventType.EventLanStateChanged -> Unit
+                EmulatorEventType.EventLanOperationFailed ->
+                    _multiplayerEvents.tryEmit(MultiplayerEvent.OperationFailed(MultiplayerEvent.Operation.entries[data.getInt()]))
+                EmulatorEventType.EventRAAchievementPrimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementPrimed(data.getLong()))
+                EmulatorEventType.EventRAAchievementTriggered -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementTriggered(data.getLong()))
+                EmulatorEventType.EventRAAchievementUnprimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementUnPrimed(data.getLong()))
+                EmulatorEventType.EventRAAchievementProgressUpdated -> {
+                    val event = RAEvent.OnAchievementProgressUpdated(
+                        achievementId = data.getLong(),
+                        current = data.getInt(),
+                        target = data.getInt(),
+                        progress = String(ByteArray(data.getInt()).apply { data.get(this) }),
+                    )
+                    achievementsSharedFlow.tryEmit(event)
+                }
+                EmulatorEventType.EventRALeaderboardAttemptStarted -> achievementsSharedFlow.tryEmit(RAEvent.OnLeaderboardAttemptStarted(data.getLong()))
+                EmulatorEventType.EventRALeaderboardAttemptUpdated -> {
+                    val event = RAEvent.OnLeaderboardAttemptUpdated(
+                        leaderboardId = data.getLong(),
+                        formattedValue = String(ByteArray(data.getInt()).apply { data.get(this) }),
+                    )
+                    achievementsSharedFlow.tryEmit(event)
+                }
+                EmulatorEventType.EventRALeaderboardAttemptCanceled -> achievementsSharedFlow.tryEmit(RAEvent.OnLeaderboardAttemptCancelled(data.getLong()))
+                EmulatorEventType.EventRALeaderboardAttemptCompleted -> {
+                    val event = RAEvent.OnLeaderboardAttemptCompleted(
+                        leaderboardId = data.getLong(),
+                        value = data.getInt(),
+                        formattedValue = String(ByteArray(data.getInt()).apply { data.get(this) }),
+                    )
+                    achievementsSharedFlow.tryEmit(event)
+                }
+            }
+        }
+
+        private fun setLanState(state: MultiplayerEvent.State) {
+            _lanState.value = state
+            _multiplayerEvents.tryEmit(MultiplayerEvent.StateChanged(state))
+        }
+
+        private fun syncLanState() = setLanState(MultiplayerEvent.State.entries[MelonEmulator.getLanState()])
+
+        private fun getStopReason(internalReason: Int): EmulatorEvent.Stop.Reason? = when (internalReason) {
+            GBAModeNotSupported -> EmulatorEvent.Stop.Reason.GBAModeNotSupported
+            BadExceptionRegion -> EmulatorEvent.Stop.Reason.BadExceptionRegion
+            PowerOff -> EmulatorEvent.Stop.Reason.PowerOff
+            else -> null
+        }
+
+        // Before emulation starts, querying snapshots also pumps the LAN interface.
+        private val lanPump = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            _lanState.collectLatest { state ->
+                while (state != MultiplayerEvent.State.Idle && isActive) {
+                    if (!emulatorStarted) {
+                        if (state == MultiplayerEvent.State.Discovering) MelonEmulator.getLanDiscoveryList()
+                        else MelonEmulator.getLanPlayerList()
+                    }
+                    delay(50)
+                }
+            }
+        }
+    }
+
+    override val emulatorEvents: Flow<EmulatorEvent> = _emulatorEvents.asSharedFlow()
     override val multiplayerEvents: Flow<MultiplayerEvent> = _multiplayerEvents.asSharedFlow()
+    override val lanState = _lanState.asStateFlow()
     override val lanLobbies: Flow<List<LanLobby>> = flow {
         while (currentCoroutineContext().isActive) {
             emit(getLanDiscoveryList())
@@ -64,72 +147,30 @@ class AndroidEmulatorManager(
             delay(1_000)
         }
     }.distinctUntilChanged()
-    @Volatile private var emulatorStarted = false
-
-    private val achievementsSharedFlow = MutableSharedFlow<RAEvent>(replay = 0, extraBufferCapacity = Int.MAX_VALUE)
-
-    private val messageQueue = EmulatorMessageQueue { type, data ->
-        when (type) {
-            EmulatorEventType.EventRumbleStart -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStart(data.getInt()))
-            EmulatorEventType.EventRumbleStop -> _emulatorEvents.tryEmit(EmulatorEvent.RumbleStop)
-            EmulatorEventType.EventEmulatorStop -> getStopReason(data.getInt())?.let { _emulatorEvents.tryEmit(EmulatorEvent.Stop(it)) }
-            EmulatorEventType.EventLanStateChanged ->
-                _multiplayerEvents.tryEmit(MultiplayerEvent.StateChanged(MultiplayerEvent.State.entries[data.getInt()]))
-            EmulatorEventType.EventLanOperationFailed ->
-                _multiplayerEvents.tryEmit(MultiplayerEvent.OperationFailed(MultiplayerEvent.Operation.entries[data.getInt()]))
-            EmulatorEventType.EventRAAchievementPrimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementPrimed(data.getLong()))
-            EmulatorEventType.EventRAAchievementTriggered -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementTriggered(data.getLong()))
-            EmulatorEventType.EventRAAchievementUnprimed -> achievementsSharedFlow.tryEmit(RAEvent.OnAchievementUnPrimed(data.getLong()))
-            EmulatorEventType.EventRAAchievementProgressUpdated -> {
-                val event = RAEvent.OnAchievementProgressUpdated(
-                    achievementId = data.getLong(),
-                    current = data.getInt(),
-                    target = data.getInt(),
-                    progress = String(ByteArray(data.getInt()).apply { data.get(this) }),
-                )
-                achievementsSharedFlow.tryEmit(event)
-            }
-            EmulatorEventType.EventRALeaderboardAttemptStarted -> achievementsSharedFlow.tryEmit(RAEvent.OnLeaderboardAttemptStarted(data.getLong()))
-            EmulatorEventType.EventRALeaderboardAttemptUpdated -> {
-                val event = RAEvent.OnLeaderboardAttemptUpdated(
-                    leaderboardId = data.getLong(),
-                    formattedValue = String(ByteArray(data.getInt()).apply { data.get(this) }),
-                )
-                achievementsSharedFlow.tryEmit(event)
-            }
-            EmulatorEventType.EventRALeaderboardAttemptCanceled -> achievementsSharedFlow.tryEmit(RAEvent.OnLeaderboardAttemptCancelled(data.getLong()))
-            EmulatorEventType.EventRALeaderboardAttemptCompleted -> {
-                val event = RAEvent.OnLeaderboardAttemptCompleted(
-                    leaderboardId = data.getLong(),
-                    value = data.getInt(),
-                    formattedValue = String(ByteArray(data.getInt()).apply { data.get(this) }),
-                )
-                achievementsSharedFlow.tryEmit(event)
-            }
-        }
-    }
 
     override suspend fun startLanHost(playerName: String, maxPlayers: Int): Boolean = withContext(Dispatchers.IO) {
         messageQueue.start()
-        MelonEmulator.startLanHost(playerName, maxPlayers)
+        MelonEmulator.startLanHost(playerName, maxPlayers).also { syncLanState() }
     }
 
     override suspend fun startLanClient(playerName: String, host: String): Boolean = withContext(Dispatchers.IO) {
         messageQueue.start()
-        MelonEmulator.startLanClient(playerName, host)
+        MelonEmulator.startLanClient(playerName, host).also { syncLanState() }
     }
 
     override suspend fun startLanDiscovery(): Boolean = withContext(Dispatchers.IO) {
         messageQueue.start()
-        MelonEmulator.startLanDiscovery()
+        MelonEmulator.startLanDiscovery().also { syncLanState() }
     }
 
     override suspend fun stopLanDiscovery() = withContext(Dispatchers.IO) {
         MelonEmulator.stopLanDiscovery()
+        syncLanState()
     }
 
     override suspend fun endLanSession() = withContext(Dispatchers.IO) {
         MelonEmulator.endLanSession()
+        setLanState(MultiplayerEvent.State.Idle)
     }
 
     override suspend fun getLanDiscoveryList(): List<LanLobby> = withContext(Dispatchers.IO) {
@@ -190,6 +231,7 @@ class AndroidEmulatorManager(
             } finally {
                 if (!launched) {
                     MelonEmulator.endLanSession()
+                    setLanState(MultiplayerEvent.State.Idle)
                     if (configured) {
                         cameraManager.stopCurrentCameraSource()
                         MelonEmulator.stopEmulation()
@@ -220,6 +262,7 @@ class AndroidEmulatorManager(
             } finally {
                 if (!launched) {
                     MelonEmulator.endLanSession()
+                    setLanState(MultiplayerEvent.State.Idle)
                     if (configured) {
                         cameraManager.stopCurrentCameraSource()
                         MelonEmulator.stopEmulation()
@@ -248,6 +291,7 @@ class AndroidEmulatorManager(
     }
 
     override suspend fun pauseEmulator() {
+        // Backgrounding pauses emulation without explicitly ending LAN; peers may time out while paused.
         MelonEmulator.pauseEmulation()
     }
 
@@ -256,6 +300,7 @@ class AndroidEmulatorManager(
     }
 
     override suspend fun resetEmulator() {
+        endLanSession()
         MelonEmulator.resetEmulation()
     }
 
@@ -282,15 +327,16 @@ class AndroidEmulatorManager(
     }
 
     override suspend fun loadRewindState(rewindSaveState: RewindSaveState): Boolean {
+        if (isLanActive()) return false
         return MelonEmulator.loadRewindState(rewindSaveState)
     }
 
     override suspend fun saveState(saveStateFileUri: Uri): Boolean = withContext(Dispatchers.IO) {
-        MelonEmulator.saveState(saveStateFileUri)
+        !isLanActive() && MelonEmulator.saveState(saveStateFileUri)
     }
 
     override suspend fun loadState(saveStateFileUri: Uri): Boolean = withContext(Dispatchers.IO) {
-        MelonEmulator.loadState(saveStateFileUri)
+        !isLanActive() && MelonEmulator.loadState(saveStateFileUri)
     }
 
     override suspend fun takeScreenshot(): Boolean = withContext(Dispatchers.IO) {
@@ -299,6 +345,7 @@ class AndroidEmulatorManager(
 
     override fun stopEmulator() {
         MelonEmulator.endLanSession()
+        setLanState(MultiplayerEvent.State.Idle)
         MelonEmulator.stopEmulation()
         emulatorStarted = false
         cameraManager.stopCurrentCameraSource()
@@ -307,8 +354,9 @@ class AndroidEmulatorManager(
 
     override fun cleanEmulator() {
         MelonEmulator.endLanSession()
+        setLanState(MultiplayerEvent.State.Idle)
         cameraManager.dispose()
-        messageQueue.cleanup()
+        messageQueue.stop()
     }
 
     override fun observeRetroAchievementEvents(): Flow<RAEvent> {
@@ -360,21 +408,5 @@ class AndroidEmulatorManager(
         return originalConfiguration
     }
 
-    private fun getStopReason(internalReason: Int): EmulatorEvent.Stop.Reason? {
-        return when (internalReason) {
-            GBAModeNotSupported -> EmulatorEvent.Stop.Reason.GBAModeNotSupported
-            BadExceptionRegion -> EmulatorEvent.Stop.Reason.BadExceptionRegion
-            PowerOff -> EmulatorEvent.Stop.Reason.PowerOff
-            else -> null
-        }
-    }
-
-    /**
-     * The values of the different stop reasons, as defined in the emulator's core (in `melonDS::Platform::StopReason`)
-     */
-    companion object InternalStopReason {
-        private const val GBAModeNotSupported = 2
-        private const val BadExceptionRegion = 3
-        private const val PowerOff = 4
-    }
+    private fun isLanActive() = _lanState.value == MultiplayerEvent.State.Hosting || _lanState.value == MultiplayerEvent.State.Joined
 }
