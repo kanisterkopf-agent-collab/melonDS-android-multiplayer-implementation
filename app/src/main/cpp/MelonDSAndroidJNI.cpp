@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <time.h>
 #include <mutex>
+#include <thread>
+#include <chrono>
 #include <cctype>
 #include <cstring>
 #include <arpa/inet.h>
@@ -69,6 +71,32 @@ enum class LanState : int32_t { Idle, Discovering, Hosting, Joined };
 enum class LanOperation : int32_t { Host, Join, Discovery };
 std::mutex lanControlMutex;
 LanState lanState = LanState::Idle;
+std::atomic_bool lanPumpActive = false;
+std::thread lanPumpThread;
+
+// Called with lanControlMutex held. The worker must not block on that mutex
+// while its owner is joining it.
+void stopLanPump()
+{
+    lanPumpActive = false;
+    if (lanPumpThread.joinable()) lanPumpThread.join();
+}
+
+void startLanPump()
+{
+    if (started || lanState == LanState::Idle || lanPumpActive) return;
+    lanPumpActive = true;
+    lanPumpThread = std::thread([] {
+        while (lanPumpActive) {
+            {
+                std::unique_lock<std::mutex> lock(lanControlMutex, std::try_to_lock);
+                if (lock.owns_lock() && lanPumpActive)
+                    melonDS::MPInterface::Get().Process();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+    });
+}
 
 void lanEvent(int type, int32_t value)
 {
@@ -163,8 +191,12 @@ Java_me_magnum_melonds_MelonEmulator_startLanHost(JNIEnv* env, jobject, jstring 
         interface.EndDiscovery();
         setLanState(LanState::Idle);
     }
-    if (!interface.StartHost(player.c_str(), maxPlayers)) return lanFailure(LanOperation::Host);
+    if (!interface.StartHost(player.c_str(), maxPlayers)) {
+        stopLanPump();
+        return lanFailure(LanOperation::Host);
+    }
     setLanState(LanState::Hosting);
+    startLanPump();
     return true;
 }
 
@@ -176,6 +208,7 @@ Java_me_magnum_melonds_MelonEmulator_startLanDiscovery(JNIEnv*, jobject)
     if (lanState != LanState::Idle || !lan().StartDiscovery())
         return lanFailure(LanOperation::Discovery);
     setLanState(LanState::Discovering);
+    startLanPump();
     return true;
 }
 
@@ -184,6 +217,7 @@ Java_me_magnum_melonds_MelonEmulator_stopLanDiscovery(JNIEnv*, jobject)
 {
     std::lock_guard<std::mutex> lock(lanControlMutex);
     if (lanState == LanState::Discovering) {
+        stopLanPump();
         lan().EndDiscovery();
         setLanState(LanState::Idle);
     }
@@ -216,9 +250,11 @@ Java_me_magnum_melonds_MelonEmulator_startLanClient(JNIEnv* env, jobject, jstrin
             if (interface.StartDiscovery()) setLanState(LanState::Discovering);
             else lanFailure(LanOperation::Discovery);
         }
+        if (lanState == LanState::Idle) stopLanPump();
         return false;
     }
     setLanState(LanState::Joined);
+    startLanPump();
     return true;
 }
 
@@ -226,6 +262,7 @@ JNIEXPORT void JNICALL
 Java_me_magnum_melonds_MelonEmulator_endLanSession(JNIEnv*, jobject)
 {
     std::lock_guard<std::mutex> lock(lanControlMutex);
+    stopLanPump();
     if (melonDS::MPInterface::GetType() == melonDS::MPInterface_LAN) {
         auto& interface = static_cast<melonDS::LAN&>(melonDS::MPInterface::Get());
         if (lanState == LanState::Discovering) interface.EndDiscovery();
@@ -249,7 +286,6 @@ Java_me_magnum_melonds_MelonEmulator_getLanDiscoveryList(JNIEnv* env, jobject)
     std::map<melonDS::u32, melonDS::LAN::DiscoveryData> list;
     if (lanState == LanState::Discovering || lanState == LanState::Hosting) {
         auto& interface = lan();
-        if (!started) interface.Process();
         list = interface.GetDiscoveryList();
     }
     jclass cls = env->FindClass("me/magnum/melonds/impl/emulator/LanLobby");
@@ -281,7 +317,6 @@ Java_me_magnum_melonds_MelonEmulator_getLanPlayerList(JNIEnv* env, jobject)
     std::vector<melonDS::LAN::Player> list;
     if (lanState == LanState::Hosting || lanState == LanState::Joined) {
         auto& interface = lan();
-        if (!started) interface.Process();
         list = interface.GetPlayerList();
     }
     jclass cls = env->FindClass("me/magnum/melonds/impl/emulator/LanPlayer");
@@ -500,6 +535,7 @@ Java_me_magnum_melonds_MelonEmulator_startEmulation(JNIEnv* env, jobject thiz)
     pthread_cond_init(&emuThreadCond, NULL);
     {
         std::lock_guard<std::mutex> lock(lanControlMutex);
+        stopLanPump();
         started = true;
         pthread_create(&emuThread, NULL, emulate, NULL);
     }
@@ -713,7 +749,6 @@ Java_me_magnum_melonds_MelonEmulator_stopEmulation(JNIEnv* env, jobject thiz)
         pthread_mutex_unlock(&emuThreadMutex);
 
         pthread_join(emuThread, NULL);
-        started = false;
         pthread_mutex_destroy(&emuThreadMutex);
         pthread_cond_destroy(&emuThreadCond);
     }
@@ -725,6 +760,12 @@ Java_me_magnum_melonds_MelonEmulator_stopEmulation(JNIEnv* env, jobject thiz)
     globalCameraManager = nullptr;
 
     delete androidCameraHandler;
+
+    {
+        std::lock_guard<std::mutex> lock(lanControlMutex);
+        started = false;
+        startLanPump();
+    }
 }
 
 JNIEXPORT void JNICALL
