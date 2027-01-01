@@ -1,6 +1,6 @@
 # PROGRESS
 
-## Status: M3 debugging — phone-side ENet sockets hard-fail; errno probes pushed
+## Status: M3 debugging — phone app's outbound UDP blocked (EPERM); setup-level, not code
 
 | Milestone | State | Notes |
 |---|---|---|
@@ -12,7 +12,8 @@
 | M4 hardening | in progress | pump fix (f89d9f8c) + diag rounds landed |
 
 ## Blockers
-- Root cause of the phone-side UDP failure unknown → errno probes (CI13) will name it.
+- Phone-side: the melonDS app cannot send UDP (beacon sendto → EPERM errno 1; join SYN never leaves the
+  phone). Likely pangolin/VPN capture or OEM per-app network policy. User disabling VPNs next.
 
 ## Done
 - [x] GitHub repo created by user (kanisterkopf-agent-collab/melonDS-android-multiplayer-implementation), public.
@@ -40,11 +41,23 @@
   no incoming events ever logged → either the desktop's SYN never reaches the app or receive fails too.
 - Discovery uses PLAIN UDP (7063): host beacons broadcast 1/s, client scans — results were unchecked
   until now.
+- **Beacon `sendto` → errno=1 (EPERM) every time** — the app cannot even send a broadcast packet.
+- **tcpdump on the laptop: zero packets from the phone** during both directions' attempts; the desktop's
+  own ENet/discovery side is alive (7063 beacons, 80 B, ~1/s).
+- Phone client join this round: full 5 s timeout (`service ret=0`, no error) — the SYN never reached the
+  laptop. Earlier rounds showed instant `ret=-1` (hard failure) — same family of cause, different
+  per-round VPN state.
+- **Desktop direct-connect targeted 32.98.228.73:7064 (public IP)** — wrong address for the LAN test;
+  must be the phone's real 192.168.1.x Wi-Fi IP.
+- melonDS desktop refuses multi-instance + LAN, so the desktop↔desktop control test is unavailable.
 
 ## In flight
-- [ ] Diag round 3 (this commit): LANProbeSocket in LAN.cpp — errno right after service==-1 plus direct
-      poll/recvfrom/recvmsg/sendto probes on the same fd; beacon sendto result log (5 s cadence); scan
-      heartbeat; select()==-1 blocking-recvfrom fix. Awaiting user logcat + laptop tcpdump round.
+- [ ] User: disable pangolin/VPN (check Always-on + "block connections without VPN", per-app VPN lists,
+      firewall/adblock apps, OEM per-app Wi-Fi permission). Instant check: host a session, look for
+      `beacon sent=... errno=0 (ok)` in logcat — EPERM gone = outbound fixed.
+- [ ] User: use the phone's real 192.168.1.x IP in the desktop's direct connect (Settings → About → Status).
+- [ ] Directed-broadcast fallback for the beacon shipped (lib, this commit) for policies that block only
+      255.255.255.255.
 
 ## Log
 - 2026-12-27: repo cloned from upstream (909647ba) with submodules; scaffolding committed on `feature/lan-multiplayer`.
@@ -54,3 +67,5 @@
 - 2027-01-01: M4 pump fix (f89d9f8c) + CI9; diag round 2 (c221fe2e + lib 0d46f220) + CI12.
 - 2027-01-01: user logcat → instant `service ret=-1`; vendored enet = stock 1.3.18 (submodule).
   Diag round 3: syscall-level probes in LAN.cpp (this push).
+- 2027-01-01: diag round 4 logcat+tcpdump (CI13): beacon EPERM, no phone packets on the wire, desktop
+  tried a public IP. Outbound blocked at app level. Directed-broadcast fallback added; setup fix pending.
