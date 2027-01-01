@@ -42,6 +42,13 @@
 - Discovery uses PLAIN UDP (7063): host beacons broadcast 1/s, client scans — results were unchecked
   until now.
 - **Beacon `sendto` → errno=1 (EPERM) every time** — the app cannot even send a broadcast packet.
+- **Loopback probe: `sendto` to 127.0.0.1 SUCCEEDS** while 192.168.1.40 / broadcasts → EPERM, and `recv` is
+  healthy → the denial is **destination-scoped egress policy for uid 10376** (app-specific, not VPN-wide).
+  Loopback bypasses the egress hook; real-network egress is rejected. Suspects: per-app Wi-Fi/data deny
+  (OEM manager or Data Saver on a metered-flagged Wi-Fi) or the UID missing the INTERNET bit in netd's
+  map. appuid=10376 (from logcat); installed package id needs `pm list packages` confirmation — the
+  debug suffix is `.dev` (`me.magnum.melonds.dev`), but both package greps came back empty on the phone,
+  so the installed APK may be the nightly variant.
 - **tcpdump on the laptop: zero packets from the phone** during both directions' attempts; the desktop's
   own ENet/discovery side is alive (7063 beacons, 80 B, ~1/s).
 - Phone client join this round: full 5 s timeout (`service ret=0`, no error) — the SYN never reached the

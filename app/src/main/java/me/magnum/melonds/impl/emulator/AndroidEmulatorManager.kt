@@ -2,6 +2,7 @@ package me.magnum.melonds.impl.emulator
 
 import android.content.Context
 import android.net.Uri
+import android.net.wifi.WifiManager
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +129,35 @@ class AndroidEmulatorManager(
                     }
                     delay(50)
                 }
+            }
+        }
+    }
+
+    // LAN discovery/traffic relies on UDP broadcast, which Android's Wi-Fi stack filters
+    // for reception unless the app holds a MulticastLock (desktop melonDS has no such filter).
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    private fun acquireMulticastLock() {
+        if (multicastLock?.isHeld == true) return
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        multicastLock = wifi.createMulticastLock("melonds-lan").also {
+            it.setReferenceCounted(false)
+            it.acquire()
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        multicastLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        multicastLock = null
+    }
+
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            _lanState.collect { state ->
+                if (state == MultiplayerEvent.State.Idle) releaseMulticastLock()
+                else acquireMulticastLock()
             }
         }
     }
