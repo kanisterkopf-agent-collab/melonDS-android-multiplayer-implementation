@@ -19,6 +19,7 @@
 using namespace melonDS;
 
 namespace MelonDSAndroid {
+    int getLanDiagState(); // LAN-DIAG: lock-free mirror of the JNI lanState
     typedef struct {
         std::vector<u32> code;
     } Cheat;

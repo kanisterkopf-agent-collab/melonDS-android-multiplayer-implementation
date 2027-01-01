@@ -207,6 +207,12 @@ namespace MelonDSAndroid
     u32 loop()
     {
         MPInterface::Get().Process();
+
+        static u32 lanDiagFrames = 0;
+        if (lanDiagFrames++ % 300 == 0 && MPInterface::GetType() != MPInterface_Dummy)
+            Platform::Log(Platform::LogLevel::Info, "LAN-DIAG loop: mpType=%d lanState=%d",
+                          static_cast<int>(MPInterface::GetType()), getLanDiagState());
+
         return instance->runFrame();
     }
 

@@ -67,6 +67,26 @@ static const int64_t FRAME_DURATION_1000FPS_NS = 1000000; // 1ms. Used as frame 
 ThreadSafePerformanceHintSession* performanceHintSession = nullptr;
 
 namespace {
+// LAN-DIAG: LAN::Host is private; explicit instantiation may name it without patching the core.
+struct LanHostTag { friend ENetHost* melonDS::LAN::* lanHostMember(LanHostTag); };
+template <ENetHost* melonDS::LAN::* Member>
+struct LanHostAccess { friend ENetHost* melonDS::LAN::* lanHostMember(LanHostTag) { return Member; } };
+template struct LanHostAccess<&melonDS::LAN::Host>;
+std::atomic_int lanDiagState = 0;
+
+template <typename... Args>
+void lanDiag(const char* fmt, Args... args)
+{
+    melonDS::Platform::Log(melonDS::Platform::LogLevel::Info, fmt, args...);
+}
+
+std::string oneLine(std::string text)
+{
+    for (char& c : text)
+        if (std::iscntrl(static_cast<unsigned char>(c))) c = '?';
+    return text;
+}
+
 enum class LanState : int32_t { Idle, Discovering, Hosting, Joined };
 enum class LanOperation : int32_t { Host, Join, Discovery };
 std::mutex lanControlMutex;
@@ -79,23 +99,46 @@ std::thread lanPumpThread;
 void stopLanPump()
 {
     lanPumpActive = false;
-    if (lanPumpThread.joinable()) lanPumpThread.join();
+    bool joinable = lanPumpThread.joinable();
+    if (joinable) lanPumpThread.join();
+    lanDiag("LAN-DIAG stopLanPump: %s", joinable ? "thread stopped" : "no thread running");
 }
 
 void startLanPump()
 {
-    if (started || lanState == LanState::Idle || lanPumpActive) return;
+    if (started || lanState == LanState::Idle || lanPumpActive) {
+        lanDiag("LAN-DIAG startLanPump: skipped started=%d lanState=%d active=%d",
+                static_cast<int>(started), static_cast<int>(lanState), static_cast<int>(lanPumpActive.load()));
+        return;
+    }
     lanPumpActive = true;
     lanPumpThread = std::thread([] {
+        lanDiag("LAN-DIAG pump: thread started");
+        auto nextLog = std::chrono::steady_clock::now();
+        unsigned processed = 0, busy = 0;
         while (lanPumpActive) {
             {
                 std::unique_lock<std::mutex> lock(lanControlMutex, std::try_to_lock);
-                if (lock.owns_lock() && lanPumpActive)
+                if (lock.owns_lock() && lanPumpActive) {
                     melonDS::MPInterface::Get().Process();
+                    processed++;
+                } else if (!lock.owns_lock()) {
+                    busy++;
+                }
+            }
+            if (std::chrono::steady_clock::now() >= nextLog) {
+                lanDiag("LAN-DIAG pump: alive lanState=%d isLAN=%d processed=%u lockBusy=%u",
+                        lanDiagState.load(),
+                        static_cast<int>(melonDS::MPInterface::GetType() == melonDS::MPInterface_LAN),
+                        processed, busy);
+                processed = busy = 0;
+                nextLog = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
+        lanDiag("LAN-DIAG pump: thread exiting");
     });
+    lanDiag("LAN-DIAG startLanPump: thread created lanState=%d", static_cast<int>(lanState));
 }
 
 void lanEvent(int type, int32_t value)
@@ -107,12 +150,16 @@ void setLanState(LanState state)
 {
     if (lanState != state) {
         lanState = state;
+        lanDiagState = static_cast<int>(state);
         lanEvent(MelonDSAndroid::EVENT_LAN_STATE_CHANGED, static_cast<int32_t>(state));
     }
 }
 
-bool lanFailure(LanOperation operation)
+bool lanFailure(LanOperation operation, const char* reason)
 {
+    const char* names[] = { "Host", "Join", "Discovery" };
+    lanDiag("LAN-DIAG lanFailure: op=%s reason=%s lanState=%d result=false",
+            names[static_cast<int>(operation)], reason, static_cast<int>(lanState));
     lanEvent(MelonDSAndroid::EVENT_LAN_OPERATION_FAILED, static_cast<int32_t>(operation));
     return false;
 }
@@ -176,6 +223,11 @@ std::string ipv4(melonDS::u32 address)
 }
 }
 
+int MelonDSAndroid::getLanDiagState()
+{
+    return lanDiagState;
+}
+
 extern "C"
 {
 JNIEXPORT jboolean JNICALL
@@ -183,20 +235,30 @@ Java_me_magnum_melonds_MelonEmulator_startLanHost(JNIEnv* env, jobject, jstring 
 {
     std::lock_guard<std::mutex> lock(lanControlMutex);
     std::string player;
-    if (!javaUtf8(env, name, player) || !validText(player, 31) || maxPlayers < 2 || maxPlayers > 16 ||
-        lanState == LanState::Hosting || lanState == LanState::Joined)
-        return lanFailure(LanOperation::Host);
+    bool nameOk = javaUtf8(env, name, player);
+    lanDiag("LAN-DIAG startLanHost: entry name='%s' maxPlayers=%d lanState=%d started=%d",
+            oneLine(player).c_str(), static_cast<int>(maxPlayers), static_cast<int>(lanState), static_cast<int>(started));
+    const char* guard = !nameOk ? "name conversion failed"
+        : !validText(player, 31) ? "invalid name"
+        : maxPlayers < 2 || maxPlayers > 16 ? "maxPlayers out of range"
+        : lanState == LanState::Hosting || lanState == LanState::Joined ? "already hosting or joined"
+        : nullptr;
+    if (guard) return lanFailure(LanOperation::Host, guard);
     auto& interface = lan();
     if (lanState == LanState::Discovering) {
         interface.EndDiscovery();
         setLanState(LanState::Idle);
     }
-    if (!interface.StartHost(player.c_str(), maxPlayers)) {
+    bool hosted = interface.StartHost(player.c_str(), maxPlayers);
+    lanDiag("LAN-DIAG startLanHost: StartHost=%d enetHostNonNull=%d",
+            static_cast<int>(hosted), static_cast<int>(interface.*lanHostMember(LanHostTag{}) != nullptr));
+    if (!hosted) {
         stopLanPump();
-        return lanFailure(LanOperation::Host);
+        return lanFailure(LanOperation::Host, "StartHost returned false");
     }
     setLanState(LanState::Hosting);
     startLanPump();
+    lanDiag("LAN-DIAG startLanHost: result=true lanState=%d", static_cast<int>(lanState));
     return true;
 }
 
@@ -204,11 +266,19 @@ JNIEXPORT jboolean JNICALL
 Java_me_magnum_melonds_MelonEmulator_startLanDiscovery(JNIEnv*, jobject)
 {
     std::lock_guard<std::mutex> lock(lanControlMutex);
-    if (lanState == LanState::Discovering) return true;
-    if (lanState != LanState::Idle || !lan().StartDiscovery())
-        return lanFailure(LanOperation::Discovery);
+    lanDiag("LAN-DIAG startLanDiscovery: entry lanState=%d started=%d",
+            static_cast<int>(lanState), static_cast<int>(started));
+    if (lanState == LanState::Discovering) {
+        lanDiag("LAN-DIAG startLanDiscovery: result=true (already discovering)");
+        return true;
+    }
+    if (lanState != LanState::Idle)
+        return lanFailure(LanOperation::Discovery, "lanState not Idle");
+    if (!lan().StartDiscovery())
+        return lanFailure(LanOperation::Discovery, "StartDiscovery returned false");
     setLanState(LanState::Discovering);
     startLanPump();
+    lanDiag("LAN-DIAG startLanDiscovery: result=true lanState=%d", static_cast<int>(lanState));
     return true;
 }
 
@@ -230,13 +300,20 @@ Java_me_magnum_melonds_MelonEmulator_startLanClient(JNIEnv* env, jobject, jstrin
 {
     std::lock_guard<std::mutex> lock(lanControlMutex);
     std::string player, host;
-    if (!javaUtf8(env, name, player) || !javaUtf8(env, hostname, host) ||
-        !validText(player, 31) || !validText(host, 253) ||
-        lanState == LanState::Hosting || lanState == LanState::Joined)
-        return lanFailure(LanOperation::Join);
+    bool nameOk = javaUtf8(env, name, player);
+    bool hostOk = nameOk && javaUtf8(env, hostname, host);
+    lanDiag("LAN-DIAG startLanClient: entry name='%s' host='%s' lanState=%d started=%d",
+            oneLine(player).c_str(), oneLine(host).c_str(), static_cast<int>(lanState), static_cast<int>(started));
+    const char* guard = !nameOk ? "name conversion failed"
+        : !hostOk ? "host conversion failed"
+        : !validText(player, 31) ? "invalid name"
+        : !validText(host, 253) ? "invalid host"
+        : lanState == LanState::Hosting || lanState == LanState::Joined ? "already hosting or joined"
+        : nullptr;
+    if (guard) return lanFailure(LanOperation::Join, guard);
     ENetAddress resolved{};
     if (enet_address_set_host(&resolved, host.c_str()) != 0)
-        return lanFailure(LanOperation::Join);
+        return lanFailure(LanOperation::Join, "host address resolution failed");
     host = ipv4(ntohl(resolved.host));
     auto& interface = lan();
     bool wasDiscovering = lanState == LanState::Discovering;
@@ -245,16 +322,17 @@ Java_me_magnum_melonds_MelonEmulator_startLanClient(JNIEnv* env, jobject, jstrin
         setLanState(LanState::Idle);
     }
     if (!interface.StartClient(player.c_str(), host.c_str())) {
-        lanFailure(LanOperation::Join);
+        lanFailure(LanOperation::Join, "StartClient returned false");
         if (wasDiscovering) {
             if (interface.StartDiscovery()) setLanState(LanState::Discovering);
-            else lanFailure(LanOperation::Discovery);
+            else lanFailure(LanOperation::Discovery, "restart after failed join returned false");
         }
         if (lanState == LanState::Idle) stopLanPump();
         return false;
     }
     setLanState(LanState::Joined);
     startLanPump();
+    lanDiag("LAN-DIAG startLanClient: result=true lanState=%d", static_cast<int>(lanState));
     return true;
 }
 
